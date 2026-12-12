@@ -1,0 +1,33 @@
+import assert from "node:assert/strict";
+import { agenda, files, fromBuffers } from "./forum.js";
+import { compose } from "../src/meeting/minutes.js";
+import { draft, replay } from "../src/publication/export.js";
+import { sendMinutes, checkDelivery } from "../src/publication/handoff.js";
+import { sequence } from "../src/wire/sequence.js";
+
+const { session, decision } = agenda();
+const input = files();
+const one = fromBuffers(input, 1);
+const bulk = fromBuffers(input, 65_536);
+const earlier = compose(one.history.current(650), session.room);
+assert.deepEqual(earlier, compose(bulk.history.current(650), session.room));
+assert.ok(earlier.available);
+assert.equal(earlier.latest.included, 1);
+assert.equal(earlier.visible[0].replies[0].status, "complete");
+const initial = draft(one.history.current(650), session.room, 650);
+assert.ok(initial.exported);
+const stopped = fromBuffers({ ...input, TOOLS: input.TOOLS.subarray(0, -8) }, 4);
+const cut = compose(stopped.history.current(650), session.room);
+assert.ok(cut.available);
+assert.equal(cut.latest.held, 1);
+assert.equal(cut.visible[0].reason, "the chosen response evidence had not finished");
+const changed = fromBuffers({ ...input, LATE: sequence([{ ...decision, id: "RETRACT", time: 800, result: "retract", uses: [] }]) }, 31);
+const final = compose(changed.history.current(850), session.room);
+assert.ok(final.available);
+assert.equal(final.latest.retracted, 1);
+assert.equal((await replay(initial.file, at => changed.history.current(at), changed.read)).ok, true);
+const plan = await sendMinutes(one.history.current(650), 650, [{ room: session.room, destination: "LIBRARY" }], 4096, one.read);
+assert.ok(plan.decisions[0].sent);
+assert.equal((await checkDelivery(plan, at => one.history.current(at))).ok, true);
+console.log(JSON.stringify({ approved: earlier.latest.included, short: cut.latest.held, retracted: final.latest.retracted,
+  evidenceBytes: plan.used, replies: initial.body[0].answers.length }));
